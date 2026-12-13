@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, JSON, String, Text
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infra.db import Base
@@ -19,6 +19,12 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(String)
     name: Mapped[str | None] = mapped_column(String)
     zodiac_sign: Mapped[str | None] = mapped_column(String)
+    birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    # IANA timezone, e.g. Europe/Moscow. Used by the notification scheduler.
+    timezone: Mapped[str] = mapped_column(String, default="Europe/Moscow")
+    notify_hour: Mapped[int] = mapped_column(Integer, default=8)
+    notify_minute: Mapped[int] = mapped_column(Integer, default=0)
 
     trial_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     trial_end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

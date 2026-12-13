@@ -11,20 +11,73 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
 
+from app.bot.keyboards import ZODIAC_RU
 from app.core.config import settings
 from app.domain.models import User
 from app.domain.services.horoscope_service import date_key_for
 from app.domain.services.horoscope_service import get as hs_get
 from app.domain.services.subscription_service import has_access
 from app.infra.db import SessionLocal, init_db
+from app.infra.redis_client import cache_get, cache_set
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("app.jobs.scheduler")
 
-TZ = pytz.timezone(settings.timezone)
+
+def _sign_label(code: str | None) -> str:
+    if not code:
+        return "—"
+    return ZODIAC_RU.get(code, code.title())
 
 
-async def send_scope(scope: str) -> None:
+def _user_tz(user: User):
+    name = user.timezone or settings.timezone
+    try:
+        return pytz.timezone(name)
+    except Exception:
+        return pytz.timezone(settings.timezone)
+
+
+def _sent_key(user_id: int, scope: str, date_key: str) -> str:
+    return f"hs:sent:{user_id}:{scope}:{date_key}"
+
+
+async def _already_sent(user_id: int, scope: str, date_key: str) -> bool:
+    return bool(await cache_get(_sent_key(user_id, scope, date_key)))
+
+
+async def _mark_sent(user_id: int, scope: str, date_key: str) -> None:
+    ttl = {"daily": 36 * 3600, "weekly": 9 * 24 * 3600, "monthly": 35 * 24 * 3600}.get(
+        scope, 36 * 3600
+    )
+    await cache_set(_sent_key(user_id, scope, date_key), "1", ttl_seconds=ttl)
+
+
+def _scopes_due(local_now: datetime, user: User) -> list[str]:
+    """Return scopes that should be delivered at this local minute."""
+    hour = int(user.notify_hour if user.notify_hour is not None else settings.default_notify_hour)
+    minute = int(user.notify_minute or 0)
+    if local_now.hour != hour or local_now.minute != minute:
+        return []
+
+    due: list[str] = []
+    if user.notify_daily:
+        due.append("daily")
+    # Monday = 0 in Python; send weekly forecast at the start of the week.
+    if user.notify_weekly and local_now.weekday() == 0:
+        due.append("weekly")
+    if user.notify_monthly and local_now.day == 1:
+        due.append("monthly")
+    return due
+
+
+async def tick_notifications() -> None:
+    """Run every minute: deliver horoscopes matching each user's local notify time."""
+    if not settings.bot_token:
+        logger.error("BOT_TOKEN missing; skip tick")
+        return
+
+    now_utc = datetime.now(timezone.utc)
     async with SessionLocal() as session:
         users = (await session.execute(select(User))).scalars().all()
 
@@ -32,57 +85,59 @@ async def send_scope(scope: str) -> None:
         token=settings.bot_token,
         default=DefaultBotProperties(parse_mode="HTML"),
     )
-    date_key = date_key_for(scope)
+    sent = 0
     try:
         for user in users:
             if not user or not user.zodiac_sign:
                 continue
             if not has_access(user):
                 continue
-            if scope == "daily" and not user.notify_daily:
-                continue
-            if scope == "weekly" and not user.notify_weekly:
-                continue
-            if scope == "monthly" and not user.notify_monthly:
-                continue
-            try:
-                data = await hs_get(user.zodiac_sign, scope, date_key)
-                await bot.send_message(
-                    user.telegram_id,
-                    f"♈ <b>{user.zodiac_sign.title()}</b> — {data['title']}\n{data['text']}",
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to send %s horoscope to telegram_id=%s",
-                    scope,
-                    getattr(user, "telegram_id", None),
-                )
+
+            local_now = now_utc.astimezone(_user_tz(user))
+            for scope in _scopes_due(local_now, user):
+                date_key = date_key_for(scope, now_utc)
+                if await _already_sent(user.id, scope, date_key):
+                    continue
+                try:
+                    data = await hs_get(user.zodiac_sign, scope, date_key)
+                    await bot.send_message(
+                        user.telegram_id,
+                        f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}",
+                    )
+                    await _mark_sent(user.id, scope, date_key)
+                    sent += 1
+                except Exception:
+                    logger.exception(
+                        "Failed to send %s horoscope to telegram_id=%s",
+                        scope,
+                        getattr(user, "telegram_id", None),
+                    )
     finally:
         await bot.session.close()
+
+    if sent:
+        logger.info("Notification tick sent=%s at %s", sent, now_utc.isoformat())
 
 
 async def main() -> None:
     if not settings.bot_token:
         raise RuntimeError("BOT_TOKEN is required for the scheduler")
     await init_db()
-    sched = AsyncIOScheduler(timezone=TZ)
+    sched = AsyncIOScheduler(timezone=timezone.utc)
+    # Per-user local time: check every minute instead of global fixed hours.
     sched.add_job(
-        lambda: asyncio.create_task(send_scope("daily")),
-        CronTrigger(hour=8, minute=0, timezone=TZ),
-        id="daily",
-    )
-    sched.add_job(
-        lambda: asyncio.create_task(send_scope("weekly")),
-        CronTrigger(day_of_week="sun", hour=9, minute=0, timezone=TZ),
-        id="weekly",
-    )
-    sched.add_job(
-        lambda: asyncio.create_task(send_scope("monthly")),
-        CronTrigger(day="1", hour=10, minute=0, timezone=TZ),
-        id="monthly",
+        lambda: asyncio.create_task(tick_notifications()),
+        CronTrigger(minute="*", timezone=timezone.utc),
+        id="horoscope_tick",
+        max_instances=1,
+        coalesce=True,
     )
     sched.start()
-    logger.info("Scheduler started (tz=%s)", settings.timezone)
+    logger.info(
+        "Scheduler started (per-user TZ; default_tz=%s default_hour=%s)",
+        settings.timezone,
+        settings.default_notify_hour,
+    )
     while True:
         await asyncio.sleep(3600)
 
