@@ -17,6 +17,11 @@
     .thumbs img{width:72px;height:auto;border:1px solid #ddd;background:#f7f7f7}
     .thumbs figcaption{font-size:11px;color:#555;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .banner-preview{max-width:420px;width:100%;border:1px solid #ddd}
+    .stats-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:.75rem;margin:1rem 0}
+    .stat{border:1px solid #ddd;padding:.75rem;background:#fafafa}
+    .stat .n{font-size:1.4rem;font-weight:700}
+    .stat .l{font-size:.85rem;color:#555}
+    .two-col{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem}
   </style>
 </head>
 <body>
@@ -27,6 +32,45 @@
     <button type="submit">Выйти</button>
   </form>
 </header>
+
+<div class="sec">
+  <h3>Статистика</h3>
+  <div class="stats-grid">
+    <div class="stat"><div class="n">{{ stats.users_total }}</div><div class="l">Всего пользователей</div></div>
+    <div class="stat"><div class="n">{{ stats.users_new_today }} / {{ stats.users_new_7d }} / {{ stats.users_new_30d }}</div><div class="l">Новые сегодня / 7д / 30д</div></div>
+    <div class="stat"><div class="n">{{ stats.users_active_1d }} / {{ stats.users_active_7d }}</div><div class="l">Активные сутки / неделя</div></div>
+    <div class="stat"><div class="n">{{ stats.users_notify_on }}</div><div class="l">С уведомлениями</div></div>
+    <div class="stat"><div class="n">{{ stats.subs_active }} / {{ stats.trials_active }}</div><div class="l">Подписки / триал</div></div>
+    <div class="stat"><div class="n">{{ stats.tickets_pending }}</div><div class="l">Открытые «Оплатил»</div></div>
+    <div class="stat"><div class="n">{{ stats.usage_tarot }}</div><div class="l">Расклады Таро</div></div>
+    <div class="stat"><div class="n">{{ stats.usage_horoscope }}</div><div class="l">Гороскопы</div></div>
+    <div class="stat"><div class="n">{{ stats.usage_compat }}</div><div class="l">Совместимость</div></div>
+  </div>
+  <div class="two-col">
+    <div>
+      <h4>Знаки зодиака</h4>
+      <table>
+        <tr><th>Знак</th><th>Пользователей</th></tr>
+        {% for label, count in stats.zodiac_distribution %}
+        <tr><td>{{ label }}</td><td>{{ count }}</td></tr>
+        {% else %}
+        <tr><td colspan="2" class="muted">Нет данных</td></tr>
+        {% endfor %}
+      </table>
+    </div>
+    <div>
+      <h4>Топ функций за 7 дней</h4>
+      <table>
+        <tr><th>Функция</th><th>Событий</th></tr>
+        {% for label, count in stats.top_features_7d %}
+        <tr><td>{{ label }}</td><td>{{ count }}</td></tr>
+        {% else %}
+        <tr><td colspan="2" class="muted">Пока нет событий</td></tr>
+        {% endfor %}
+      </table>
+    </div>
+  </div>
+</div>
 
 <div class="sec">
   <h3>Контент</h3>

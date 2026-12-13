@@ -24,6 +24,7 @@ from app.core.security import (
 from app.domain.media import STATIC_ROOT, ZODIAC_CODES, asset_inventory, resolve_rel
 from app.domain.models import CompatibilityText, PaymentTicket, TarotCard, User
 from app.domain.seed_loader import SEEDS, load_compatibility, load_tarot_cards, seed_all
+from app.domain.services.stats_service import gather_admin_stats
 from app.domain.services.subscription_service import plan_delta_days
 from app.infra.db import SessionLocal, init_db
 
@@ -113,6 +114,7 @@ async def dashboard(request: Request, _: None = Depends(require_admin)):
         tarot_preview = (
             await session.execute(select(TarotCard).order_by(TarotCard.id).limit(24))
         ).scalars().all()
+        stats = await gather_admin_stats(session)
     inventory = asset_inventory()
     preview_cards = [
         {
@@ -138,6 +140,7 @@ async def dashboard(request: Request, _: None = Depends(require_admin)):
             "request": request,
             "users": users,
             "tickets": tickets,
+            "stats": stats,
             "csrf_token": csrf,
             "csrf_field": CSRF_FORM_FIELD,
             "tarot_count": tarot_count,
