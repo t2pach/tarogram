@@ -21,6 +21,7 @@ from app.core.security import (
     verify_csrf,
     verify_session_value,
 )
+from app.domain.media import STATIC_ROOT, ZODIAC_CODES, asset_inventory, resolve_rel
 from app.domain.models import CompatibilityText, PaymentTicket, TarotCard, User
 from app.domain.seed_loader import SEEDS, load_compatibility, load_tarot_cards, seed_all
 from app.domain.services.subscription_service import plan_delta_days
@@ -32,10 +33,12 @@ logger = logging.getLogger("app.admin")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
+STATIC_ROOT.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Таро-Гид — админка")
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+app.mount("/assets", StaticFiles(directory=str(STATIC_ROOT)), name="assets")
 
 
 def require_admin(request: Request) -> None:
@@ -107,6 +110,28 @@ async def dashboard(request: Request, _: None = Depends(require_admin)):
         compat_count = (
             await session.execute(select(func.count()).select_from(CompatibilityText))
         ).scalar_one()
+        tarot_preview = (
+            await session.execute(select(TarotCard).order_by(TarotCard.id).limit(24))
+        ).scalars().all()
+    inventory = asset_inventory()
+    preview_cards = [
+        {
+            "id": card.id,
+            "name": card.name,
+            "url": f"/assets/{card.image_url}"
+            if card.image_url and resolve_rel(card.image_url)
+            else None,
+        }
+        for card in tarot_preview
+    ]
+    preview_zodiac = [
+        {"code": code, "url": f"/assets/zodiac/{code}.jpg"}
+        for code in ZODIAC_CODES
+        if resolve_rel(f"zodiac/{code}.jpg")
+    ]
+    banner_url = (
+        "/assets/banners/start.jpg" if resolve_rel("banners/start.jpg") else None
+    )
     resp = templates.TemplateResponse(
         "dashboard.html",
         {
@@ -118,6 +143,10 @@ async def dashboard(request: Request, _: None = Depends(require_admin)):
             "tarot_count": tarot_count,
             "compat_count": compat_count,
             "seeds_dir": str(SEEDS),
+            "asset_inventory": inventory,
+            "preview_cards": preview_cards,
+            "preview_zodiac": preview_zodiac,
+            "banner_url": banner_url,
         },
     )
     if not request.cookies.get(CSRF_COOKIE):

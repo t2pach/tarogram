@@ -64,6 +64,23 @@ docker compose up --build
 - upload JSON/CSV в админке
 - `SEED_ON_STARTUP=true`
 
+## Изображения
+
+Файлы лежат в `app/static/` (~3 МБ суммарно, JPEG):
+
+| Путь | Содержание |
+|---|---|
+| `app/static/tarot/01.jpg` … `78.jpg` | 78 карт Rider–Waite–Smith |
+| `app/static/zodiac/{aries…pisces}.jpg` | 12 знаков зодиака |
+| `app/static/banners/start.jpg` | обложка для `/start` |
+
+- **Карты:** колода Rider–Waite–Smith (1909), скачана с [Wikimedia Commons](https://commons.wikimedia.org/wiki/Category:Rider-Waite_tarot_deck), лицензия **Public Domain**. Подробности: `app/static/ASSETS_LICENSE.md`.
+- **Знаки и баннер:** сгенерированы скриптом `scripts/fetch_assets.py` (CC0).
+- В seeds поле `image_url` (например `tarot/01.jpg`) привязывает карту к файлу; при отсутствии поля путь выводится из `id`.
+- Бот шлёт картинки через `FSInputFile` / повёрнутый JPEG для перевёрнутых карт; `file_id` кэшируется в Redis. Если файла нет или отправка упала — остаётся текстовый ответ.
+- В админке на дашборде есть превью ассетов (`/assets/...`).
+- Повторная загрузка/оптимизация: `python scripts/fetch_assets.py`
+
 ## Локально без Docker
 
 ```bash

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select
 
+from app.domain.media import tarot_rel
 from app.domain.models import CompatibilityText, TarotCard
 from app.infra.db import SessionLocal
 
@@ -37,6 +38,16 @@ def _norm_suit(raw_suit, arcana: str | None = None) -> str:
     return SUIT_MAP.get(key, key)
 
 
+def _image_url_for(row: dict) -> str | None:
+    raw = (row.get("image_url") or "").strip()
+    if raw:
+        return raw
+    try:
+        return tarot_rel(int(row["id"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def _card_from_seed_row(row: dict) -> TarotCard:
     # Compact seed format: upright/reversed (+ optional arcana/suit)
     if "upright" in row or "reversed" in row:
@@ -54,7 +65,7 @@ def _card_from_seed_row(row: dict) -> TarotCard:
             reversed_love=reversed_text or None,
             reversed_career=reversed_text or None,
             reversed_soul=reversed_text or None,
-            image_url=(row.get("image_url") or None),
+            image_url=_image_url_for(row),
         )
 
     # Full CSV/JSON schema matching the ORM columns
@@ -70,7 +81,7 @@ def _card_from_seed_row(row: dict) -> TarotCard:
         reversed_love=row.get("reversed_love") or None,
         reversed_career=row.get("reversed_career") or None,
         reversed_soul=row.get("reversed_soul") or None,
-        image_url=row.get("image_url") or None,
+        image_url=_image_url_for(row),
     )
 
 

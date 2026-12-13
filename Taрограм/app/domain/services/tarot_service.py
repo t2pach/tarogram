@@ -81,6 +81,7 @@ async def draw(layout_type: str, seed: int | None = None) -> tuple[list[dict], s
                 "reversed": reversed_f,
                 "position": spec["positions"][i],
                 "meaning": _meaning_for(card, layout_type, reversed_f),
+                "image_url": card.image_url,
             }
         )
 

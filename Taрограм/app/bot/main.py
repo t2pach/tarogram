@@ -31,6 +31,11 @@ from app.domain.services.compat_service import get as comp_get
 from app.domain.services.horoscope_service import date_key_for
 from app.domain.services.horoscope_service import get as hs_get
 from app.domain.services.subscription_service import has_access, trial_dates
+from app.domain.services.media_service import (
+    send_start_banner,
+    send_tarot_card,
+    send_zodiac,
+)
 from app.domain.services.tarot_service import draw as tarot_draw
 from app.domain.services.tarot_service import persist_draw
 from app.infra.db import SessionLocal, init_db
@@ -140,10 +145,12 @@ async def start(m: Message):
             await session.refresh(row)
 
         if row.name and row.zodiac_sign:
-            await m.answer(
-                f"Снова рада тебя видеть, {row.name}!",
-                reply_markup=MAIN_KB,
+            welcome = f"Снова рада тебя видеть, {row.name}!"
+            sent = await send_start_banner(
+                bot, m.chat.id, caption=welcome, reply_markup=MAIN_KB
             )
+            if not sent:
+                await m.answer(welcome, reply_markup=MAIN_KB)
             return
         if row.name and not row.zodiac_sign:
             await m.answer(
@@ -152,10 +159,13 @@ async def start(m: Message):
             )
             return
 
-    await m.answer(
+    intro = (
         "Привет! Я — <b>Таро-Гид</b>. Дам персональный гороскоп и сделаю расклад карт.\n"
-        "Как тебя зовут? (ответь одним сообщением)",
+        "Как тебя зовут? (ответь одним сообщением)"
     )
+    sent = await send_start_banner(bot, m.chat.id, caption=intro)
+    if not sent:
+        await m.answer(intro)
 
 
 @dp.message(Command("menu"))
@@ -177,10 +187,16 @@ async def my_horoscope(m: Message):
     if not user or not user.zodiac_sign:
         await m.answer("Сначала укажи имя и знак через /start")
         return
-    await m.answer(
-        f"Знак: <b>{_sign_label(user.zodiac_sign)}</b>\nВыбери период:",
+    caption = f"Знак: <b>{_sign_label(user.zodiac_sign)}</b>\nВыбери период:"
+    sent = await send_zodiac(
+        bot,
+        m.chat.id,
+        user.zodiac_sign,
+        caption=caption,
         reply_markup=horoscope_inline(),
     )
+    if not sent:
+        await m.answer(caption, reply_markup=horoscope_inline())
 
 
 @dp.message(F.text == "🔮 Расклады Таро")
@@ -212,6 +228,18 @@ async def profile(m: Message):
         await m.answer("Сначала регистрация: /start")
         return
     text, markup = await _format_profile(user)
+    if user.zodiac_sign:
+        sent = await send_zodiac(
+            bot,
+            m.chat.id,
+            user.zodiac_sign,
+            caption=text[:1024],
+            reply_markup=markup,
+        )
+        if sent:
+            if len(text) > 1024:
+                await m.answer(text, reply_markup=markup)
+            return
     await m.answer(text, reply_markup=markup)
 
 
@@ -479,9 +507,9 @@ async def hs(c: CallbackQuery):
         return
 
     data = await hs_get(user.zodiac_sign, scope, date_key_for(scope))
-    await c.message.edit_text(
-        f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}"
-    )
+    text = f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}"
+    await c.message.edit_text(text)
+    await send_zodiac(bot, c.message.chat.id, user.zodiac_sign)
 
 
 @dp.callback_query(F.data.startswith("tarot:"))
@@ -508,6 +536,20 @@ async def tarot(c: CallbackQuery):
         "soul": "🧭 Путь души",
     }.get(layout, layout)
     await c.message.edit_text(f"{title}\n{text}")
+    chat_id = c.message.chat.id
+    for card in cards:
+        caption = (
+            f"{card['position']} — {card['name']} "
+            f"({'перевёрнуто' if card['reversed'] else 'прямо'})"
+        )
+        await send_tarot_card(
+            bot,
+            chat_id,
+            card["id"],
+            reversed_=bool(card["reversed"]),
+            caption=caption,
+            image_url=card.get("image_url"),
+        )
 
 
 @dp.callback_query(F.data == "pay:info")
