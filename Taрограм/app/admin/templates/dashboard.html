@@ -1,55 +1,113 @@
-
 <!doctype html>
-<html><head><meta charset="utf-8"><title>Админка</title>
-<style>
-body{font-family:system-ui;margin:2rem}
-table{border-collapse:collapse;width:100%;margin:1rem 0}
-td,th{border:1px solid #ddd;padding:.5rem}.sec{margin-top:2rem}
-button{padding:.4rem .8rem}
-</style></head><body>
-<h2>Панель управления</h2>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Админка — Таро-Гид</title>
+  <style>
+    body{font-family:system-ui,sans-serif;margin:2rem}
+    table{border-collapse:collapse;width:100%;margin:1rem 0}
+    td,th{border:1px solid #ddd;padding:.5rem;vertical-align:top}
+    .sec{margin-top:2rem}
+    button,select{padding:.4rem .8rem}
+    .muted{color:#555}
+    .row-actions form{display:inline-block;margin:0 .25rem .25rem 0}
+    header{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+  </style>
+</head>
+<body>
+<header>
+  <h2>Панель управления</h2>
+  <form method="post" action="/logout">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit">Выйти</button>
+  </form>
+</header>
 
 <div class="sec">
-<h3>Пользователи</h3>
-<table>
-<tr><th>ID</th><th>TG</th><th>Имя</th><th>Знак</th><th>Подписка до</th><th>Действия</th></tr>
-{% for u in users %}
-<tr>
-  <td>{{u.id}}</td><td>{{u.telegram_id}}</td><td>{{u.name}}</td><td>{{u.zodiac_sign}}</td>
-  <td>{{u.subscription_end_at}}</td>
-  <td>
-    <form method="post" action="/activate" style="display:inline">
-      <input type="hidden" name="user_id" value="{{u.id}}">
-      <select name="plan"><option value="weekly">7 дней</option><option value="monthly">30 дней</option></select>
-      <button>Активировать</button>
-    </form>
-  </td>
-</tr>
-{% endfor %}
-</table>
+  <h3>Контент</h3>
+  <p class="muted">В БД: карт Таро — {{ tarot_count }}, пар совместимости — {{ compat_count }}. Seeds: <code>{{ seeds_dir }}</code></p>
+  <form method="post" action="/content/load-defaults" class="row-actions">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <button type="submit">Загрузить defaults из seeds/</button>
+  </form>
+  <form method="post" action="/content/upload-tarot" enctype="multipart/form-data" class="row-actions">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <input type="file" name="file" accept=".json,.csv" required>
+    <button type="submit">Загрузить карты (JSON/CSV)</button>
+  </form>
+  <form method="post" action="/content/upload-compat" enctype="multipart/form-data" class="row-actions">
+    <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+    <input type="file" name="file" accept=".json,.csv" required>
+    <button type="submit">Загрузить совместимость (JSON/CSV)</button>
+  </form>
 </div>
 
 <div class="sec">
-<h3>Тикеты «Оплатил ✅»</h3>
-<table>
-<tr><th>ID</th><th>User</th><th>Статус</th><th>Создан</th><th>Действия</th></tr>
-{% for t in tickets %}
-<tr>
-  <td>{{t.id}}</td><td>{{t.user_id}}</td><td>{{t.status}}</td><td>{{t.created_at}}</td>
-  <td>
-    <form method="post" action="/ticket/approve" style="display:inline">
-      <input type="hidden" name="ticket_id" value="{{t.id}}">
-      <select name="plan"><option value="weekly">7 дней</option><option value="monthly">30 дней</option></select>
-      <button>Подтвердить</button>
-    </form>
-    <form method="post" action="/ticket/reject" style="display:inline;margin-left:.5rem">
-      <input type="hidden" name="ticket_id" value="{{t.id}}">
-      <button>Отклонить</button>
-    </form>
-  </td>
-</tr>
-{% endfor %}
-</table>
+  <h3>Пользователи</h3>
+  <table>
+    <tr><th>ID</th><th>TG</th><th>Имя</th><th>Знак</th><th>Подписка до</th><th>Действия</th></tr>
+    {% for u in users %}
+    <tr>
+      <td>{{ u.id }}</td>
+      <td>{{ u.telegram_id }}</td>
+      <td>{{ u.name }}</td>
+      <td>{{ u.zodiac_sign }}</td>
+      <td>{{ u.subscription_end_at }}</td>
+      <td>
+        <form method="post" action="/activate">
+          <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+          <input type="hidden" name="user_id" value="{{ u.id }}">
+          <select name="plan">
+            <option value="weekly">7 дней</option>
+            <option value="monthly">30 дней</option>
+          </select>
+          <button type="submit">Активировать</button>
+        </form>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">Пользователей пока нет</td></tr>
+    {% endfor %}
+  </table>
 </div>
 
-</body></html>
+<div class="sec">
+  <h3>Тикеты «Оплатил ✅»</h3>
+  <table>
+    <tr><th>ID</th><th>User</th><th>Статус</th><th>План</th><th>Создан</th><th>Действия</th></tr>
+    {% for t in tickets %}
+    <tr>
+      <td>{{ t.id }}</td>
+      <td>{{ t.user_id }}</td>
+      <td>{{ t.status }}</td>
+      <td>{{ t.plan or '—' }}</td>
+      <td>{{ t.created_at }}</td>
+      <td>
+        {% if t.status == 'pending' %}
+        <form method="post" action="/ticket/approve" class="row-actions">
+          <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+          <input type="hidden" name="ticket_id" value="{{ t.id }}">
+          <select name="plan">
+            <option value="weekly">7 дней</option>
+            <option value="monthly">30 дней</option>
+          </select>
+          <button type="submit">Подтвердить</button>
+        </form>
+        <form method="post" action="/ticket/reject" class="row-actions">
+          <input type="hidden" name="{{ csrf_field }}" value="{{ csrf_token }}">
+          <input type="hidden" name="ticket_id" value="{{ t.id }}">
+          <button type="submit">Отклонить</button>
+        </form>
+        {% else %}
+        <span class="muted">обработан</span>
+        {% endif %}
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">Тикетов пока нет</td></tr>
+    {% endfor %}
+  </table>
+</div>
+
+</body>
+</html>

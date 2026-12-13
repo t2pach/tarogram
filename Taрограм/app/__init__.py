@@ -1,0 +1,1 @@
+"""Таро-Гид application package."""

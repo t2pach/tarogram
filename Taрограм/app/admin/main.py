@@ -1,75 +1,262 @@
+from __future__ import annotations
 
-from fastapi import FastAPI, Request, Depends, Form, HTTPException
+import logging
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, update
-from app.infra.db import init_db, SessionLocal
-from app.domain.models import User, PaymentTicket
+from sqlalchemy import func, select
+
 from app.core.config import settings
-from datetime import datetime, timedelta, timezone
+from app.core.security import (
+    CSRF_COOKIE,
+    CSRF_FORM_FIELD,
+    SESSION_COOKIE,
+    cookie_kwargs,
+    create_session_value,
+    new_csrf_token,
+    verify_csrf,
+    verify_session_value,
+)
+from app.domain.models import CompatibilityText, PaymentTicket, TarotCard, User
+from app.domain.seed_loader import SEEDS, load_compatibility, load_tarot_cards, seed_all
+from app.domain.services.subscription_service import plan_delta_days
+from app.infra.db import SessionLocal, init_db
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("app.admin")
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Таро-Гид — админка")
-templates = Jinja2Templates(directory="app/admin/templates")
-app.mount("/static", StaticFiles(directory="app/admin/static"), name="static")
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
-def admin_required(request: Request):
-    token = request.cookies.get("admin_token")
-    if token != settings.admin_panel_token:
+
+def require_admin(request: Request) -> None:
+    if not verify_session_value(request.cookies.get(SESSION_COOKIE)):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
+
+def require_csrf(request: Request, csrf_token: str = Form(...)) -> None:
+    if not verify_csrf(request.cookies.get(CSRF_COOKIE), csrf_token):
+        raise HTTPException(status_code=403, detail="CSRF validation failed")
+
+
+def _issue_auth_cookies(resp: RedirectResponse | HTMLResponse, csrf: str | None = None) -> None:
+    csrf = csrf or new_csrf_token()
+    resp.set_cookie(SESSION_COOKIE, create_session_value(), **cookie_kwargs())
+    # CSRF cookie readable by same-site form posts; value also embedded in forms.
+    csrf_kwargs = cookie_kwargs()
+    csrf_kwargs["httponly"] = False
+    resp.set_cookie(CSRF_COOKIE, csrf, **csrf_kwargs)
+
+
 @app.on_event("startup")
-async def startup():
+async def startup() -> None:
     await init_db()
+    if settings.seed_on_startup:
+        counts = await seed_all()
+        logger.info("Seeded content on startup: %s", counts)
+
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
+    if verify_session_value(request.cookies.get(SESSION_COOKIE)):
+        return RedirectResponse(url="/dashboard", status_code=302)
     return templates.TemplateResponse("login.html", {"request": request})
+
 
 @app.post("/login")
 async def login(token: str = Form(...)):
     if token != settings.admin_panel_token:
         raise HTTPException(status_code=403, detail="Bad token")
     resp = RedirectResponse(url="/dashboard", status_code=302)
-    resp.set_cookie("admin_token", token, httponly=True)
+    _issue_auth_cookies(resp)
     return resp
 
+
+@app.post("/logout")
+async def logout(
+    request: Request,
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    resp = RedirectResponse(url="/", status_code=302)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.delete_cookie(CSRF_COOKIE, path="/")
+    return resp
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
-async def dashboard(request: Request):
-    admin_required(request)
-    async with SessionLocal() as s:
-        users = (await s.execute(select(User))).scalars().all()
-        tickets = (await s.execute(select(PaymentTicket))).scalars().all()
-    return templates.TemplateResponse("dashboard.html", {"request": request, "users": users, "tickets": tickets})
+async def dashboard(request: Request, _: None = Depends(require_admin)):
+    csrf = request.cookies.get(CSRF_COOKIE) or new_csrf_token()
+    async with SessionLocal() as session:
+        users = (await session.execute(select(User).order_by(User.id))).scalars().all()
+        tickets = (
+            await session.execute(select(PaymentTicket).order_by(PaymentTicket.id.desc()))
+        ).scalars().all()
+        tarot_count = (
+            await session.execute(select(func.count()).select_from(TarotCard))
+        ).scalar_one()
+        compat_count = (
+            await session.execute(select(func.count()).select_from(CompatibilityText))
+        ).scalar_one()
+    resp = templates.TemplateResponse(
+        "dashboard.html",
+        {
+            "request": request,
+            "users": users,
+            "tickets": tickets,
+            "csrf_token": csrf,
+            "csrf_field": CSRF_FORM_FIELD,
+            "tarot_count": tarot_count,
+            "compat_count": compat_count,
+            "seeds_dir": str(SEEDS),
+        },
+    )
+    if not request.cookies.get(CSRF_COOKIE):
+        _issue_auth_cookies(resp, csrf=csrf)
+    return resp
+
 
 @app.post("/activate")
-async def activate(request: Request, user_id: int = Form(...), plan: str = Form(...)):
-    admin_required(request)
-    days = 7 if plan=="weekly" else 30
-    async with SessionLocal() as s:
-        user = (await s.execute(select(User).where(User.id==user_id))).scalar_one_or_none()
-        if not user: raise HTTPException(404, "user")
+async def activate(
+    request: Request,
+    user_id: int = Form(...),
+    plan: str = Form(...),
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    days = plan_delta_days(plan)
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.id == user_id))
+        ).scalar_one_or_none()
+        if not user:
+            raise HTTPException(404, "user")
         now = datetime.now(timezone.utc)
-        base = user.subscription_end_at if (user.subscription_end_at and user.subscription_end_at>now) else now
+        base = (
+            user.subscription_end_at
+            if (user.subscription_end_at and user.subscription_end_at > now)
+            else now
+        )
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
         user.subscription_end_at = base + timedelta(days=days)
-        await s.commit()
+        await session.commit()
     return RedirectResponse(url="/dashboard", status_code=302)
 
+
 @app.post("/ticket/approve")
-async def ticket_approve(request: Request, ticket_id: int = Form(...), plan: str = Form(...)):
-    admin_required(request)
-    async with SessionLocal() as s:
-        ticket = (await s.execute(select(PaymentTicket).where(PaymentTicket.id==ticket_id))).scalar_one_or_none()
-        if not ticket: raise HTTPException(404, "ticket")
-        ticket.status = "approved"; ticket.processed_at = datetime.now(timezone.utc); await s.commit()
-    # Activate subscription
-    return await activate(request, user_id=ticket.user_id, plan=plan)
+async def ticket_approve(
+    request: Request,
+    ticket_id: int = Form(...),
+    plan: str = Form(...),
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    async with SessionLocal() as session:
+        ticket = (
+            await session.execute(select(PaymentTicket).where(PaymentTicket.id == ticket_id))
+        ).scalar_one_or_none()
+        if not ticket:
+            raise HTTPException(404, "ticket")
+        ticket.status = "approved"
+        ticket.plan = plan
+        ticket.processed_at = datetime.now(timezone.utc)
+        user_id = ticket.user_id
+        await session.commit()
+
+    # Reuse activate logic with CSRF already validated
+    days = plan_delta_days(plan)
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.id == user_id))
+        ).scalar_one_or_none()
+        if not user:
+            raise HTTPException(404, "user")
+        now = datetime.now(timezone.utc)
+        base = (
+            user.subscription_end_at
+            if (user.subscription_end_at and user.subscription_end_at > now)
+            else now
+        )
+        if base.tzinfo is None:
+            base = base.replace(tzinfo=timezone.utc)
+        user.subscription_end_at = base + timedelta(days=days)
+        await session.commit()
+    return RedirectResponse(url="/dashboard", status_code=302)
+
 
 @app.post("/ticket/reject")
-async def ticket_reject(request: Request, ticket_id: int = Form(...)):
-    admin_required(request)
-    async with SessionLocal() as s:
-        ticket = (await s.execute(select(PaymentTicket).where(PaymentTicket.id==ticket_id))).scalar_one_or_none()
-        if not ticket: raise HTTPException(404, "ticket")
-        ticket.status = "rejected"; ticket.processed_at = datetime.now(timezone.utc); await s.commit()
+async def ticket_reject(
+    request: Request,
+    ticket_id: int = Form(...),
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    async with SessionLocal() as session:
+        ticket = (
+            await session.execute(select(PaymentTicket).where(PaymentTicket.id == ticket_id))
+        ).scalar_one_or_none()
+        if not ticket:
+            raise HTTPException(404, "ticket")
+        ticket.status = "rejected"
+        ticket.processed_at = datetime.now(timezone.utc)
+        await session.commit()
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
+@app.post("/content/load-defaults")
+async def content_load_defaults(
+    request: Request,
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    counts = await seed_all(replace=True)
+    logger.info("Loaded default seeds: %s", counts)
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
+@app.post("/content/upload-tarot")
+async def content_upload_tarot(
+    request: Request,
+    file: UploadFile = File(...),
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    suffix = Path(file.filename or "upload.json").suffix.lower()
+    if suffix not in {".json", ".csv"}:
+        raise HTTPException(400, "Only .json or .csv supported")
+    tmp = STATIC_DIR / f"_upload_tarot{suffix}"
+    tmp.write_bytes(await file.read())
+    try:
+        await load_tarot_cards(tmp, replace=True)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
+@app.post("/content/upload-compat")
+async def content_upload_compat(
+    request: Request,
+    file: UploadFile = File(...),
+    _: None = Depends(require_admin),
+    __: None = Depends(require_csrf),
+):
+    suffix = Path(file.filename or "upload.json").suffix.lower()
+    if suffix not in {".json", ".csv"}:
+        raise HTTPException(400, "Only .json or .csv supported")
+    tmp = STATIC_DIR / f"_upload_compat{suffix}"
+    tmp.write_bytes(await file.read())
+    try:
+        await load_compatibility(tmp, replace=True)
+    finally:
+        tmp.unlink(missing_ok=True)
     return RedirectResponse(url="/dashboard", status_code=302)
