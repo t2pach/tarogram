@@ -5,7 +5,7 @@ import logging
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
-from aiogram.filters import Command
+from aiogram.filters import BaseFilter, Command
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy import select
 
@@ -61,6 +61,16 @@ async def _format_profile(user: User) -> tuple[str, object]:
     return text, profile_inline(user)
 
 
+class AwaitingNameFilter(BaseFilter):
+    """Match free-text only while the user still needs to set a name."""
+
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user:
+            return False
+        user = await _get_user_by_tg(message.from_user.id)
+        return bool(user and not user.name)
+
+
 @dp.message(Command("start"))
 async def start(m: Message):
     async with SessionLocal() as session:
@@ -68,8 +78,27 @@ async def start(m: Message):
             await session.execute(select(User).where(User.telegram_id == m.from_user.id))
         ).scalar_one_or_none()
         if not row:
-            session.add(User(telegram_id=m.from_user.id, username=m.from_user.username))
+            row = User(telegram_id=m.from_user.id, username=m.from_user.username)
+            session.add(row)
             await session.commit()
+            await session.refresh(row)
+        else:
+            # refresh fields in this session
+            await session.refresh(row)
+
+        if row.name and row.zodiac_sign:
+            await m.answer(
+                f"Снова рада тебя видеть, {row.name}!",
+                reply_markup=MAIN_KB,
+            )
+            return
+        if row.name and not row.zodiac_sign:
+            await m.answer(
+                f"{row.name}, выбери свой знак зодиака:",
+                reply_markup=zodiac_inline(),
+            )
+            return
+
     await m.answer(
         "Привет! Я — <b>Таро-Гид</b>. Дам персональный гороскоп и сделаю расклад карт.\n"
         "Как тебя зовут? (ответь одним сообщением)",
@@ -87,6 +116,47 @@ async def help_cmd(m: Message):
         f"Вопросы по оплате: @{settings.support_username}\nВыберите: 💳 Оплата",
         reply_markup=MAIN_KB,
     )
+
+
+@dp.message(F.text == "♈ Мой гороскоп")
+async def my_horoscope(m: Message):
+    user = await _get_user_by_tg(m.from_user.id)
+    if not user or not user.zodiac_sign:
+        await m.answer("Сначала укажи имя и знак через /start")
+        return
+    await m.answer("Выбери тип гороскопа:", reply_markup=horoscope_inline())
+
+
+@dp.message(F.text == "🔮 Расклады Таро")
+async def tarot_menu(m: Message):
+    await m.answer("Выбери тип расклада:", reply_markup=tarot_inline())
+
+
+@dp.message(F.text == "💞 Совместимость")
+async def compat_start(m: Message):
+    await m.answer(
+        "Пришлите два знака латиницей, например: `aries leo`",
+        parse_mode=None,
+    )
+
+
+@dp.message(F.text == "💬 Помощь")
+async def help_menu(m: Message):
+    await m.answer(
+        f"Для оплаты выберите тариф: 49 ₽/неделя или 99 ₽/месяц. "
+        f"Вопросы по оплате: @{settings.support_username}",
+        reply_markup=pay_inline(),
+    )
+
+
+@dp.message(F.text == "👤 Профиль")
+async def profile(m: Message):
+    user = await _get_user_by_tg(m.from_user.id)
+    if not user:
+        await m.answer("Сначала регистрация: /start")
+        return
+    text, markup = await _format_profile(user)
+    await m.answer(text, reply_markup=markup)
 
 
 @dp.message(F.text.regexp(COMPAT_RE))
@@ -115,20 +185,25 @@ async def compat_go(m: Message):
     )
 
 
-@dp.message(F.text & ~F.via_bot & ~F.text.startswith("/"))
+@dp.message(AwaitingNameFilter(), F.text & ~F.via_bot & ~F.text.startswith("/"))
 async def reg_name(m: Message):
     async with SessionLocal() as session:
         row = (
             await session.execute(select(User).where(User.telegram_id == m.from_user.id))
         ).scalar_one_or_none()
-        if row and not row.name:
-            row.name = m.text[:32]
-            await session.commit()
-            await m.answer(
-                f"Рада знакомству, {row.name}! Выбери свой знак зодиака:",
-                reply_markup=zodiac_inline(),
-            )
+        if not row:
+            await m.answer("Сначала нажми /start")
             return
+        row.name = m.text[:32]
+        await session.commit()
+        await m.answer(
+            f"Рада знакомству, {row.name}! Выбери свой знак зодиака:",
+            reply_markup=zodiac_inline(),
+        )
+
+
+@dp.message(F.text & ~F.via_bot & ~F.text.startswith("/"))
+async def fallback_text(m: Message):
     await m.answer("Выбирай раздел:", reply_markup=MAIN_KB)
 
 
@@ -152,15 +227,6 @@ async def reg_sign(c: CallbackQuery):
             await c.message.answer("Выбирай раздел:", reply_markup=MAIN_KB)
             return
     await c.answer("Готово!")
-
-
-@dp.message(F.text == "♈ Мой гороскоп")
-async def my_horoscope(m: Message):
-    user = await _get_user_by_tg(m.from_user.id)
-    if not user or not user.zodiac_sign:
-        await m.answer("Сначала укажи имя и знак через /start")
-        return
-    await m.answer("Выбери тип гороскопа:", reply_markup=horoscope_inline())
 
 
 @dp.callback_query(F.data == "hs:notify")
@@ -198,11 +264,6 @@ async def hs(c: CallbackQuery):
     )
 
 
-@dp.message(F.text == "🔮 Расклады Таро")
-async def tarot_menu(m: Message):
-    await m.answer("Выбери тип расклада:", reply_markup=tarot_inline())
-
-
 @dp.callback_query(F.data.startswith("tarot:"))
 async def tarot(c: CallbackQuery):
     layout = c.data.split(":")[1]
@@ -229,23 +290,6 @@ async def tarot(c: CallbackQuery):
     await c.message.edit_text(f"{title}\n{text}")
 
 
-@dp.message(F.text == "💞 Совместимость")
-async def compat_start(m: Message):
-    await m.answer(
-        "Пришлите два знака латиницей, например: `aries leo`",
-        parse_mode=None,
-    )
-
-
-@dp.message(F.text == "💬 Помощь")
-async def help_menu(m: Message):
-    await m.answer(
-        f"Для оплаты выберите тариф: 49 ₽/неделя или 99 ₽/месяц. "
-        f"Вопросы по оплате: @{settings.support_username}",
-        reply_markup=pay_inline(),
-    )
-
-
 @dp.callback_query(F.data == "pay:info")
 async def pay_info(c: CallbackQuery):
     await c.answer()
@@ -268,16 +312,6 @@ async def pay_paid(c: CallbackQuery):
     await c.message.edit_text("Спасибо! Мы проверим и активируем подписку вручную.")
 
 
-@dp.message(F.text == "👤 Профиль")
-async def profile(m: Message):
-    user = await _get_user_by_tg(m.from_user.id)
-    if not user:
-        await m.answer("Сначала регистрация: /start")
-        return
-    text, markup = await _format_profile(user)
-    await m.answer(text, reply_markup=markup)
-
-
 @dp.callback_query(F.data.startswith("toggle:"))
 async def toggle_notifications(c: CallbackQuery):
     which = c.data.split(":")[1]
@@ -295,7 +329,6 @@ async def toggle_notifications(c: CallbackQuery):
         elif which == "monthly":
             user.notify_monthly = not user.notify_monthly
         await session.commit()
-        # refresh after commit
         await session.refresh(user)
         text, markup = await _format_profile(user)
     await c.answer("Сохранено")
@@ -307,6 +340,7 @@ async def main() -> None:
     if settings.seed_on_startup:
         counts = await seed_all()
         logger.info("Seeded content on startup: %s", counts)
+    logger.info("Starting polling…")
     await dp.start_polling(bot)
 
 
