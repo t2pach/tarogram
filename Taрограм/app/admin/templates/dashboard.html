@@ -1,0 +1,55 @@
+
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Админка</title>
+<style>
+body{font-family:system-ui;margin:2rem}
+table{border-collapse:collapse;width:100%;margin:1rem 0}
+td,th{border:1px solid #ddd;padding:.5rem}.sec{margin-top:2rem}
+button{padding:.4rem .8rem}
+</style></head><body>
+<h2>Панель управления</h2>
+
+<div class="sec">
+<h3>Пользователи</h3>
+<table>
+<tr><th>ID</th><th>TG</th><th>Имя</th><th>Знак</th><th>Подписка до</th><th>Действия</th></tr>
+{% for u in users %}
+<tr>
+  <td>{{u.id}}</td><td>{{u.telegram_id}}</td><td>{{u.name}}</td><td>{{u.zodiac_sign}}</td>
+  <td>{{u.subscription_end_at}}</td>
+  <td>
+    <form method="post" action="/activate" style="display:inline">
+      <input type="hidden" name="user_id" value="{{u.id}}">
+      <select name="plan"><option value="weekly">7 дней</option><option value="monthly">30 дней</option></select>
+      <button>Активировать</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
+</table>
+</div>
+
+<div class="sec">
+<h3>Тикеты «Оплатил ✅»</h3>
+<table>
+<tr><th>ID</th><th>User</th><th>Статус</th><th>Создан</th><th>Действия</th></tr>
+{% for t in tickets %}
+<tr>
+  <td>{{t.id}}</td><td>{{t.user_id}}</td><td>{{t.status}}</td><td>{{t.created_at}}</td>
+  <td>
+    <form method="post" action="/ticket/approve" style="display:inline">
+      <input type="hidden" name="ticket_id" value="{{t.id}}">
+      <select name="plan"><option value="weekly">7 дней</option><option value="monthly">30 дней</option></select>
+      <button>Подтвердить</button>
+    </form>
+    <form method="post" action="/ticket/reject" style="display:inline;margin-left:.5rem">
+      <input type="hidden" name="ticket_id" value="{{t.id}}">
+      <button>Отклонить</button>
+    </form>
+  </td>
+</tr>
+{% endfor %}
+</table>
+</div>
+
+</body></html>
