@@ -2,14 +2,22 @@ from __future__ import annotations
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
-MAIN_KB = ReplyKeyboardMarkup(
-    keyboard=[
+ADMIN_MENU_TEXT = "🛠 Админ"
+
+
+def main_kb(*, is_admin: bool = False) -> ReplyKeyboardMarkup:
+    rows = [
         [KeyboardButton(text="♈ Мой гороскоп"), KeyboardButton(text="🔮 Расклады Таро")],
         [KeyboardButton(text="🔔 Уведомления"), KeyboardButton(text="👤 Профиль")],
         [KeyboardButton(text="💞 Совместимость"), KeyboardButton(text="💬 Помощь")],
-    ],
-    resize_keyboard=True,
-)
+    ]
+    if is_admin:
+        rows.append([KeyboardButton(text=ADMIN_MENU_TEXT)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+# Default menu for non-admins (and for tests that check core sections).
+MAIN_KB = main_kb()
 
 ZODIAC = [
     ("aries", "♈ Овен"),

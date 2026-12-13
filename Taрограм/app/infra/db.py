@@ -15,11 +15,16 @@ class Base(DeclarativeBase):
 
 
 # Lightweight additive migrations for existing Postgres volumes (no Alembic yet).
-_USER_COLUMN_MIGRATIONS = (
+_SCHEMA_MIGRATIONS = (
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date DATE",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone VARCHAR DEFAULT 'Europe/Moscow'",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_hour INTEGER DEFAULT 8",
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_minute INTEGER DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMPTZ",
+    "CREATE INDEX IF NOT EXISTS ix_events_name ON events (name)",
+    "CREATE INDEX IF NOT EXISTS ix_events_created_at ON events (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_events_user_id ON events (user_id)",
+    "CREATE INDEX IF NOT EXISTS ix_users_last_active_at ON users (last_active_at)",
 )
 
 
@@ -29,8 +34,12 @@ async def init_db() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for stmt in _USER_COLUMN_MIGRATIONS:
-            await conn.execute(text(stmt))
+        for stmt in _SCHEMA_MIGRATIONS:
+            # Additive only: ignore dialect quirks on fresh/dev DBs.
+            try:
+                await conn.execute(text(stmt))
+            except Exception:
+                pass
 
 
 async def ping_db() -> None:

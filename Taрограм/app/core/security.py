@@ -9,6 +9,13 @@ from typing import Optional
 from app.core.config import settings
 
 SESSION_COOKIE = "admin_session"
+
+
+def is_bot_admin(telegram_id: int | None) -> bool:
+    """True if telegram_id is listed in ADMIN_IDS."""
+    if telegram_id is None:
+        return False
+    return int(telegram_id) in settings.admin_ids
 CSRF_COOKIE = "csrf_token"
 CSRF_FORM_FIELD = "csrf_token"
 

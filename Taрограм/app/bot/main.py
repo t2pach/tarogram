@@ -12,10 +12,11 @@ from aiogram.types import CallbackQuery, Message
 from sqlalchemy import select
 
 from app.bot.keyboards import (
+    ADMIN_MENU_TEXT,
     COMPAT_RE,
-    MAIN_KB,
     ZODIAC_RU,
     horoscope_inline,
+    main_kb,
     notifications_inline,
     notifications_setup_inline,
     notify_time_inline,
@@ -27,11 +28,19 @@ from app.bot.keyboards import (
 )
 from app.bot.ui_state import clear_awaiting, get_awaiting, set_awaiting
 from app.core.config import settings
+from app.core.security import is_bot_admin
 from app.domain.models import PaymentTicket, User, utcnow
 from app.domain.seed_loader import seed_all
 from app.domain.services.compat_service import get as comp_get
+from app.domain.services.event_service import (
+    EVENT_COMPAT,
+    EVENT_HOROSCOPE,
+    EVENT_TAROT,
+    log_user_event,
+)
 from app.domain.services.horoscope_service import date_key_for
 from app.domain.services.horoscope_service import get as hs_get
+from app.domain.services.stats_service import format_admin_stats_text, gather_admin_stats
 from app.domain.services.subscription_service import has_access, trial_dates
 from app.domain.services.media_service import (
     send_start_banner,
@@ -62,7 +71,12 @@ MENU_TEXTS = {
     "💞 Совместимость",
     "💬 Помощь",
     "👤 Профиль",
+    ADMIN_MENU_TEXT,
 }
+
+
+def _menu_kb(telegram_id: int | None) -> object:
+    return main_kb(is_admin=is_bot_admin(telegram_id))
 
 
 async def _get_user_by_tg(telegram_id: int) -> User | None:
@@ -70,6 +84,18 @@ async def _get_user_by_tg(telegram_id: int) -> User | None:
         return (
             await session.execute(select(User).where(User.telegram_id == telegram_id))
         ).scalar_one_or_none()
+
+
+async def _send_admin_stats(m: Message) -> None:
+    if not m.from_user or not is_bot_admin(m.from_user.id):
+        await m.answer("Команда только для администраторов.")
+        return
+    async with SessionLocal() as session:
+        stats = await gather_admin_stats(session)
+    await m.answer(
+        format_admin_stats_text(stats),
+        reply_markup=_menu_kb(m.from_user.id),
+    )
 
 
 def _sign_label(code: str | None) -> str:
@@ -164,31 +190,36 @@ class AwaitingProfileInputFilter(BaseFilter):
 
 @dp.message(Command("start"))
 async def start(m: Message):
+    kb = _menu_kb(m.from_user.id)
     async with SessionLocal() as session:
         row = (
             await session.execute(select(User).where(User.telegram_id == m.from_user.id))
         ).scalar_one_or_none()
         if not row:
+            now = utcnow()
             row = User(
                 telegram_id=m.from_user.id,
                 username=m.from_user.username,
                 timezone=settings.timezone,
                 notify_hour=settings.default_notify_hour,
                 notify_minute=0,
+                last_active_at=now,
             )
             session.add(row)
             await session.commit()
             await session.refresh(row)
         else:
+            row.last_active_at = utcnow()
+            await session.commit()
             await session.refresh(row)
 
         if row.name and row.zodiac_sign:
             welcome = f"Снова рада тебя видеть, {row.name}!"
             sent = await send_start_banner(
-                bot, m.chat.id, caption=welcome, reply_markup=MAIN_KB
+                bot, m.chat.id, caption=welcome, reply_markup=kb
             )
             if not sent:
-                await m.answer(welcome, reply_markup=MAIN_KB)
+                await m.answer(welcome, reply_markup=kb)
             return
         if row.name and not row.zodiac_sign:
             await m.answer(
@@ -206,9 +237,18 @@ async def start(m: Message):
         await m.answer(intro)
 
 
+@dp.message(Command("admin"))
+@dp.message(F.text == ADMIN_MENU_TEXT)
+async def admin_stats_cmd(m: Message):
+    await _send_admin_stats(m)
+
+
 @dp.message(Command("menu"))
 async def menu(m: Message):
-    await m.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+    await m.answer(
+        "Главное меню — выбирай раздел:",
+        reply_markup=_menu_kb(m.from_user.id),
+    )
 
 
 @dp.message(Command("notifications"))
@@ -225,7 +265,7 @@ async def notifications_cmd(m: Message):
 async def help_cmd(m: Message):
     await m.answer(
         f"Вопросы по оплате: @{settings.support_username}\nВыберите: 💬 Помощь",
-        reply_markup=MAIN_KB,
+        reply_markup=_menu_kb(m.from_user.id),
     )
 
 
@@ -318,6 +358,7 @@ async def compat_go(m: Message):
     if not data:
         await m.answer("Контент для этой пары ещё не загружен. Обратитесь к администратору.")
         return
+    await log_user_event(user.id, EVENT_COMPAT, {"a": a, "b": b})
     await m.answer(
         f"{a.title()} + {b.title()}\n"
         f"💘 Любовь: {data['love']}\n"
@@ -387,13 +428,19 @@ async def profile_text_input(m: Message):
 
 @dp.message(F.text & ~F.via_bot & ~F.text.startswith("/"))
 async def fallback_text(m: Message):
-    await m.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+    await m.answer(
+        "Главное меню — выбирай раздел:",
+        reply_markup=_menu_kb(m.from_user.id if m.from_user else None),
+    )
 
 
 @dp.callback_query(F.data == "nav:menu")
 async def nav_menu(c: CallbackQuery):
     await c.answer()
-    await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+    await c.message.answer(
+        "Главное меню — выбирай раздел:",
+        reply_markup=_menu_kb(c.from_user.id),
+    )
 
 
 @dp.callback_query(F.data == "prof:open")
@@ -440,7 +487,10 @@ async def reg_sign(c: CallbackQuery):
                 "и выбрать время.",
                 reply_markup=notifications_setup_inline(),
             )
-            await c.message.answer("Главное меню всегда здесь 👇", reply_markup=MAIN_KB)
+            await c.message.answer(
+                "Главное меню всегда здесь 👇",
+                reply_markup=_menu_kb(c.from_user.id),
+            )
             return
     await c.answer("Готово!")
 
@@ -523,7 +573,10 @@ async def notif_open(c: CallbackQuery):
 @dp.callback_query(F.data == "notif:done")
 async def notif_done(c: CallbackQuery):
     await c.answer()
-    await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+    await c.message.answer(
+        "Главное меню — выбирай раздел:",
+        reply_markup=_menu_kb(c.from_user.id),
+    )
 
 
 @dp.callback_query(F.data == "notif:on")
@@ -723,6 +776,7 @@ async def hs(c: CallbackQuery):
         return
 
     data = await hs_get(user.zodiac_sign, scope, date_key_for(scope))
+    await log_user_event(user.id, EVENT_HOROSCOPE, {"scope": scope})
     text = f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}"
     await c.message.edit_text(text)
     await send_zodiac(bot, c.message.chat.id, user.zodiac_sign)
@@ -745,6 +799,7 @@ async def tarot(c: CallbackQuery):
         await c.message.edit_text(str(exc))
         return
     await persist_draw(user.id, layout, cards, text)
+    await log_user_event(user.id, EVENT_TAROT, {"layout": layout})
     title = {
         "love": "❤️ Любовь",
         "career": "💼 Карьера",
