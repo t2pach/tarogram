@@ -41,6 +41,13 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("FORCE_INTERNAL_HOROSCOPES", "false").lower()
         == "true"
     )
+    # AstroWay language (ru|en|…). FreeHoroscopeAPI fallback is English-only.
+    horoscope_lang: str = Field(
+        default_factory=lambda: os.getenv("HOROSCOPE_LANG", "ru").strip().lower() or "ru"
+    )
+    default_notify_hour: int = Field(
+        default_factory=lambda: int(os.getenv("DEFAULT_NOTIFY_HOUR", "8"))
+    )
     p_reversed: float = Field(
         default_factory=lambda: float(os.getenv("P_REVERSED", "0.5"))
     )

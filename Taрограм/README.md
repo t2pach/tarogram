@@ -2,7 +2,7 @@
 
 MVP Telegram-бота: aiogram 3 (бот), FastAPI (админка), PostgreSQL + Redis,
 планировщик уведомлений, ручная активация подписок, Таро-расклады,
-гороскопы (API Aztro + internal fallback).
+гороскопы (AstroWay RU + FreeHoroscopeAPI fallback + локальный контент, кэш Redis/Postgres).
 
 ## Быстрый старт (Docker)
 
@@ -35,6 +35,13 @@ docker compose up --build
 
 4) В Telegram отправьте боту `/start`.
 
+## Гороскопы
+
+- Основной API: [AstroWay](https://api.astroway.info/en/free/horoscope/) (`lang=ru`, daily/weekly/monthly, без ключа)
+- Запасной API: FreeHoroscopeAPI (EN), затем локальные русские шаблоны по знаку
+- Кэш: Redis (TTL по периоду) + таблица `horoscopes_cache` в Postgres
+- Рассылка: раз в минуту проверяет локальное время пользователя (TZ + час из профиля); дневной каждый день, недельный по понедельникам, месячный 1-го числа
+
 ## Структура
 
 - `app/bot` — aiogram-бот, хендлеры и клавиатуры
@@ -43,6 +50,7 @@ docker compose up --build
 - `app/infra` — БД / Redis
 - `app/jobs` — планировщик уведомлений
 - `seeds` — JSON/CSV контент и шаблоны
+- `tests` — pytest (моки + опциональный live smoke `RUN_LIVE_HOROSCOPE_API=1`)
 
 ## Контент
 

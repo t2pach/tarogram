@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
+from datetime import date
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.client.default import DefaultBotProperties
@@ -12,14 +14,18 @@ from sqlalchemy import select
 from app.bot.keyboards import (
     COMPAT_RE,
     MAIN_KB,
+    ZODIAC_RU,
     horoscope_inline,
+    notify_time_inline,
     pay_inline,
     profile_inline,
     tarot_inline,
+    timezone_inline,
     zodiac_inline,
 )
+from app.bot.ui_state import clear_awaiting, get_awaiting, set_awaiting
 from app.core.config import settings
-from app.domain.models import PaymentTicket, User
+from app.domain.models import PaymentTicket, User, utcnow
 from app.domain.seed_loader import seed_all
 from app.domain.services.compat_service import get as comp_get
 from app.domain.services.horoscope_service import date_key_for
@@ -41,6 +47,15 @@ bot = Bot(
 )
 dp = Dispatcher()
 
+BIRTH_RE = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$")
+MENU_TEXTS = {
+    "♈ Мой гороскоп",
+    "🔮 Расклады Таро",
+    "💞 Совместимость",
+    "💬 Помощь",
+    "👤 Профиль",
+}
+
 
 async def _get_user_by_tg(telegram_id: int) -> User | None:
     async with SessionLocal() as session:
@@ -49,16 +64,37 @@ async def _get_user_by_tg(telegram_id: int) -> User | None:
         ).scalar_one_or_none()
 
 
-async def _format_profile(user: User) -> tuple[str, object]:
+def _sign_label(code: str | None) -> str:
+    if not code:
+        return "не выбран"
+    return ZODIAC_RU.get(code, code.title())
+
+
+def _format_profile_text(user: User) -> str:
     access = "да" if has_access(user) else "нет"
     until = user.subscription_end_at.date() if user.subscription_end_at else "—"
-    text = (
-        f"Имя: {user.name}\n"
-        f"Знак: {user.zodiac_sign}\n"
+    birth = user.birth_date.strftime("%d.%m.%Y") if user.birth_date else "не указана"
+    hour = int(user.notify_hour if user.notify_hour is not None else settings.default_notify_hour)
+    minute = int(user.notify_minute or 0)
+    tz = user.timezone or settings.timezone
+    return (
+        f"<b>Профиль</b>\n"
+        f"Имя: {user.name or '—'}\n"
+        f"Знак: {_sign_label(user.zodiac_sign)}\n"
+        f"Дата рождения: {birth}\n"
+        f"Часовой пояс: {tz}\n"
+        f"Время рассылки: {hour:02d}:{minute:02d}\n"
         f"Подписка активна: {access}\n"
-        f"До: {until}"
+        f"До: {until}\n\n"
+        f"Уведомления:\n"
+        f"• дневной — {'вкл' if user.notify_daily else 'выкл'}\n"
+        f"• недельный — {'вкл' if user.notify_weekly else 'выкл'}\n"
+        f"• месячный — {'вкл' if user.notify_monthly else 'выкл'}"
     )
-    return text, profile_inline(user)
+
+
+async def _format_profile(user: User) -> tuple[str, object]:
+    return _format_profile_text(user), profile_inline(user)
 
 
 class AwaitingNameFilter(BaseFilter):
@@ -67,8 +103,20 @@ class AwaitingNameFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
         if not message.from_user:
             return False
+        if message.text in MENU_TEXTS:
+            return False
         user = await _get_user_by_tg(message.from_user.id)
         return bool(user and not user.name)
+
+
+class AwaitingProfileInputFilter(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if not message.from_user or not message.text:
+            return False
+        if message.text in MENU_TEXTS or message.text.startswith("/"):
+            return False
+        action = await get_awaiting(message.from_user.id)
+        return action in {"name", "birth"}
 
 
 @dp.message(Command("start"))
@@ -78,12 +126,17 @@ async def start(m: Message):
             await session.execute(select(User).where(User.telegram_id == m.from_user.id))
         ).scalar_one_or_none()
         if not row:
-            row = User(telegram_id=m.from_user.id, username=m.from_user.username)
+            row = User(
+                telegram_id=m.from_user.id,
+                username=m.from_user.username,
+                timezone=settings.timezone,
+                notify_hour=settings.default_notify_hour,
+                notify_minute=0,
+            )
             session.add(row)
             await session.commit()
             await session.refresh(row)
         else:
-            # refresh fields in this session
             await session.refresh(row)
 
         if row.name and row.zodiac_sign:
@@ -107,13 +160,13 @@ async def start(m: Message):
 
 @dp.message(Command("menu"))
 async def menu(m: Message):
-    await m.answer("Выбирай раздел:", reply_markup=MAIN_KB)
+    await m.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
 
 
 @dp.message(Command("help"))
 async def help_cmd(m: Message):
     await m.answer(
-        f"Вопросы по оплате: @{settings.support_username}\nВыберите: 💳 Оплата",
+        f"Вопросы по оплате: @{settings.support_username}\nВыберите: 💬 Помощь",
         reply_markup=MAIN_KB,
     )
 
@@ -124,7 +177,10 @@ async def my_horoscope(m: Message):
     if not user or not user.zodiac_sign:
         await m.answer("Сначала укажи имя и знак через /start")
         return
-    await m.answer("Выбери тип гороскопа:", reply_markup=horoscope_inline())
+    await m.answer(
+        f"Знак: <b>{_sign_label(user.zodiac_sign)}</b>\nВыбери период:",
+        reply_markup=horoscope_inline(),
+    )
 
 
 @dp.message(F.text == "🔮 Расклады Таро")
@@ -202,9 +258,68 @@ async def reg_name(m: Message):
         )
 
 
+@dp.message(AwaitingProfileInputFilter(), F.text & ~F.via_bot)
+async def profile_text_input(m: Message):
+    action = await get_awaiting(m.from_user.id)
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == m.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await clear_awaiting(m.from_user.id)
+            await m.answer("Сначала регистрация: /start")
+            return
+
+        if action == "name":
+            user.name = m.text.strip()[:32]
+            user.updated_at = utcnow()
+            await session.commit()
+            await session.refresh(user)
+            await clear_awaiting(m.from_user.id)
+            text, markup = await _format_profile(user)
+            await m.answer("Имя обновлено.\n\n" + text, reply_markup=markup)
+            return
+
+        if action == "birth":
+            match = BIRTH_RE.match(m.text.strip())
+            if not match:
+                await m.answer("Формат: ДД.ММ.ГГГГ, например 21.03.1995")
+                return
+            day, month, year = map(int, match.groups())
+            try:
+                user.birth_date = date(year, month, day)
+            except ValueError:
+                await m.answer("Такой даты не существует. Пример: 21.03.1995")
+                return
+            user.updated_at = utcnow()
+            await session.commit()
+            await session.refresh(user)
+            await clear_awaiting(m.from_user.id)
+            text, markup = await _format_profile(user)
+            await m.answer("Дата рождения сохранена.\n\n" + text, reply_markup=markup)
+            return
+
+
 @dp.message(F.text & ~F.via_bot & ~F.text.startswith("/"))
 async def fallback_text(m: Message):
-    await m.answer("Выбирай раздел:", reply_markup=MAIN_KB)
+    await m.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+
+
+@dp.callback_query(F.data == "nav:menu")
+async def nav_menu(c: CallbackQuery):
+    await c.answer()
+    await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+
+
+@dp.callback_query(F.data == "prof:open")
+async def prof_open(c: CallbackQuery):
+    user = await _get_user_by_tg(c.from_user.id)
+    if not user:
+        await c.answer("Сначала /start", show_alert=True)
+        return
+    text, markup = await _format_profile(user)
+    await c.message.edit_text(text, reply_markup=markup)
+    await c.answer()
 
 
 @dp.callback_query(F.data.startswith("reg:sign:"))
@@ -216,17 +331,122 @@ async def reg_sign(c: CallbackQuery):
         ).scalar_one_or_none()
         if row and not row.zodiac_sign:
             row.zodiac_sign = sign
+            if not row.timezone:
+                row.timezone = settings.timezone
+            if row.notify_hour is None:
+                row.notify_hour = settings.default_notify_hour
             start_at, end_at = trial_dates()
             row.trial_start_at, row.trial_end_at = start_at, end_at
             await session.commit()
             await c.message.edit_text(
-                f"Отлично! Твой знак: <b>{sign.title()}</b>. "
-                f"Активирован бесплатный пробный период на 5 дней (до {end_at.date()}). "
-                "Открываю меню 👇"
+                f"Отлично! Твой знак: <b>{_sign_label(sign)}</b>.\n"
+                f"Активирован бесплатный пробный период на 5 дней (до {end_at.date()}).\n\n"
+                "Настрой часовой пояс и время рассылки в «👤 Профиль» — "
+                f"по умолчанию {settings.timezone}, "
+                f"{settings.default_notify_hour:02d}:00."
             )
-            await c.message.answer("Выбирай раздел:", reply_markup=MAIN_KB)
+            await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
             return
     await c.answer("Готово!")
+
+
+@dp.callback_query(F.data.startswith("prof:sign:"))
+async def prof_set_sign(c: CallbackQuery):
+    sign = c.data.split(":")[-1]
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.zodiac_sign = sign
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_profile(user)
+    await c.message.edit_text("Знак обновлён.\n\n" + text, reply_markup=markup)
+    await c.answer("Сохранено")
+
+
+@dp.callback_query(F.data.startswith("prof:tz:"))
+async def prof_set_tz(c: CallbackQuery):
+    tz = c.data[len("prof:tz:") :]
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.timezone = tz
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_profile(user)
+    await c.message.edit_text("Часовой пояс обновлён.\n\n" + text, reply_markup=markup)
+    await c.answer("Сохранено")
+
+
+@dp.callback_query(F.data.startswith("prof:time:"))
+async def prof_set_time(c: CallbackQuery):
+    hour = int(c.data.split(":")[-1])
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.notify_hour = hour
+        user.notify_minute = 0
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_profile(user)
+    await c.message.edit_text("Время рассылки обновлено.\n\n" + text, reply_markup=markup)
+    await c.answer("Сохранено")
+
+
+@dp.callback_query(F.data == "prof:edit:name")
+async def prof_edit_name(c: CallbackQuery):
+    await set_awaiting(c.from_user.id, "name")
+    await c.answer()
+    await c.message.answer("Пришли новое имя одним сообщением (до 32 символов).")
+
+
+@dp.callback_query(F.data == "prof:edit:sign")
+async def prof_edit_sign(c: CallbackQuery):
+    await c.answer()
+    await c.message.edit_text(
+        "Выбери новый знак зодиака:",
+        reply_markup=zodiac_inline(prefix="prof:sign"),
+    )
+
+
+@dp.callback_query(F.data == "prof:edit:birth")
+async def prof_edit_birth(c: CallbackQuery):
+    await set_awaiting(c.from_user.id, "birth")
+    await c.answer()
+    await c.message.answer("Пришли дату рождения в формате ДД.ММ.ГГГГ (например 21.03.1995).")
+
+
+@dp.callback_query(F.data == "prof:edit:tz")
+async def prof_edit_tz(c: CallbackQuery):
+    await c.answer()
+    await c.message.edit_text(
+        "Выбери часовой пояс (по нему приходит рассылка):",
+        reply_markup=timezone_inline(),
+    )
+
+
+@dp.callback_query(F.data == "prof:edit:time")
+async def prof_edit_time(c: CallbackQuery):
+    await c.answer()
+    await c.message.edit_text(
+        "Во сколько присылать гороскоп (локальное время)?",
+        reply_markup=notify_time_inline(),
+    )
 
 
 @dp.callback_query(F.data == "hs:notify")
@@ -260,7 +480,7 @@ async def hs(c: CallbackQuery):
 
     data = await hs_get(user.zodiac_sign, scope, date_key_for(scope))
     await c.message.edit_text(
-        f"♈ <b>{user.zodiac_sign.title()}</b> — {data['title']}\n{data['text']}"
+        f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}"
     )
 
 
@@ -328,6 +548,7 @@ async def toggle_notifications(c: CallbackQuery):
             user.notify_weekly = not user.notify_weekly
         elif which == "monthly":
             user.notify_monthly = not user.notify_monthly
+        user.updated_at = utcnow()
         await session.commit()
         await session.refresh(user)
         text, markup = await _format_profile(user)

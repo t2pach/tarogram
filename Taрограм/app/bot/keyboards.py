@@ -4,9 +4,9 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardBu
 
 MAIN_KB = ReplyKeyboardMarkup(
     keyboard=[
-        [KeyboardButton(text="🔮 Расклады Таро"), KeyboardButton(text="♈ Мой гороскоп")],
-        [KeyboardButton(text="💞 Совместимость"), KeyboardButton(text="💬 Помощь")],
-        [KeyboardButton(text="👤 Профиль")],
+        [KeyboardButton(text="♈ Мой гороскоп"), KeyboardButton(text="🔮 Расклады Таро")],
+        [KeyboardButton(text="💞 Совместимость"), KeyboardButton(text="👤 Профиль")],
+        [KeyboardButton(text="💬 Помощь")],
     ],
     resize_keyboard=True,
 )
@@ -26,18 +26,37 @@ ZODIAC = [
     ("pisces", "♓ Рыбы"),
 ]
 
+ZODIAC_RU = {code: label.split(" ", 1)[1] for code, label in ZODIAC}
+
 COMPAT_RE = (
     r"^(aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces)"
     r"\s+"
     r"(aries|taurus|gemini|cancer|leo|virgo|libra|scorpio|sagittarius|capricorn|aquarius|pisces)$"
 )
 
+# Common Russian Federation timezones (UTC offset label for UX).
+TIMEZONES = [
+    ("Europe/Kaliningrad", "Калининград UTC+2"),
+    ("Europe/Moscow", "Москва UTC+3"),
+    ("Europe/Samara", "Самара UTC+4"),
+    ("Asia/Yekaterinburg", "Екатеринбург UTC+5"),
+    ("Asia/Omsk", "Омск UTC+6"),
+    ("Asia/Krasnoyarsk", "Красноярск UTC+7"),
+    ("Asia/Irkutsk", "Иркутск UTC+8"),
+    ("Asia/Yakutsk", "Якутск UTC+9"),
+    ("Asia/Vladivostok", "Владивосток UTC+10"),
+    ("Asia/Magadan", "Магадан UTC+11"),
+    ("Asia/Kamchatka", "Камчатка UTC+12"),
+]
 
-def zodiac_inline() -> InlineKeyboardMarkup:
+NOTIFY_HOURS = (7, 8, 9, 10, 12, 18, 20, 21)
+
+
+def zodiac_inline(prefix: str = "reg:sign") -> InlineKeyboardMarkup:
     buttons = []
     row = []
     for i, (code, label) in enumerate(ZODIAC, 1):
-        row.append(InlineKeyboardButton(text=label, callback_data=f"reg:sign:{code}"))
+        row.append(InlineKeyboardButton(text=label, callback_data=f"{prefix}:{code}"))
         if i % 3 == 0:
             buttons.append(row)
             row = []
@@ -50,11 +69,14 @@ def horoscope_inline() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="📅 Ежедневный", callback_data="hs:daily"),
-                InlineKeyboardButton(text="📆 Еженедельный", callback_data="hs:weekly"),
-                InlineKeyboardButton(text="🗓️ Ежемесячный", callback_data="hs:monthly"),
+                InlineKeyboardButton(text="📅 На сегодня", callback_data="hs:daily"),
+                InlineKeyboardButton(text="📆 На неделю", callback_data="hs:weekly"),
             ],
-            [InlineKeyboardButton(text="🔔 Уведомления", callback_data="hs:notify")],
+            [
+                InlineKeyboardButton(text="🗓️ На месяц", callback_data="hs:monthly"),
+                InlineKeyboardButton(text="🔔 Рассылка", callback_data="hs:notify"),
+            ],
+            [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
         ]
     )
 
@@ -65,7 +87,8 @@ def pay_inline() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="💳 Реквизиты", callback_data="pay:info"),
                 InlineKeyboardButton(text="✅ Оплатил", callback_data="pay:paid"),
-            ]
+            ],
+            [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
         ]
     )
 
@@ -81,29 +104,67 @@ def tarot_inline() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="❓ Да/Нет", callback_data="tarot:yesno"),
                 InlineKeyboardButton(text="🧭 Путь души", callback_data="tarot:soul"),
             ],
+            [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
         ]
     )
 
 
-def profile_inline(user) -> InlineKeyboardMarkup:
-    toggles = [
-        [
-            InlineKeyboardButton(
-                text=f"🔔 Дневной: {'ВКЛ' if user.notify_daily else 'ВЫКЛ'}",
-                callback_data="toggle:daily",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=f"🔔 Недельный: {'ВКЛ' if user.notify_weekly else 'ВЫКЛ'}",
-                callback_data="toggle:weekly",
-            )
-        ],
-        [
-            InlineKeyboardButton(
-                text=f"🔔 Месячный: {'ВКЛ' if user.notify_monthly else 'ВЫКЛ'}",
-                callback_data="toggle:monthly",
-            )
-        ],
+def timezone_inline(prefix: str = "prof:tz") -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(text=label, callback_data=f"{prefix}:{tz}")]
+        for tz, label in TIMEZONES
     ]
-    return InlineKeyboardMarkup(inline_keyboard=toggles)
+    buttons.append([InlineKeyboardButton(text="« Назад в профиль", callback_data="prof:open")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def notify_time_inline() -> InlineKeyboardMarkup:
+    buttons = []
+    row = []
+    for i, hour in enumerate(NOTIFY_HOURS, 1):
+        row.append(
+            InlineKeyboardButton(text=f"{hour:02d}:00", callback_data=f"prof:time:{hour}")
+        )
+        if i % 4 == 0:
+            buttons.append(row)
+            row = []
+    if row:
+        buttons.append(row)
+    buttons.append([InlineKeyboardButton(text="« Назад в профиль", callback_data="prof:open")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def profile_inline(user) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=f"🔔 День: {'вкл' if user.notify_daily else 'выкл'}",
+                    callback_data="toggle:daily",
+                ),
+                InlineKeyboardButton(
+                    text=f"📆 Нед: {'вкл' if user.notify_weekly else 'выкл'}",
+                    callback_data="toggle:weekly",
+                ),
+                InlineKeyboardButton(
+                    text=f"🗓️ Мес: {'вкл' if user.notify_monthly else 'выкл'}",
+                    callback_data="toggle:monthly",
+                ),
+            ],
+            [
+                InlineKeyboardButton(text="✏️ Имя", callback_data="prof:edit:name"),
+                InlineKeyboardButton(text="♈ Знак", callback_data="prof:edit:sign"),
+            ],
+            [
+                InlineKeyboardButton(text="🎂 Дата рождения", callback_data="prof:edit:birth"),
+                InlineKeyboardButton(text="🌍 Часовой пояс", callback_data="prof:edit:tz"),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"⏰ Время: {int(user.notify_hour):02d}:{int(getattr(user, 'notify_minute', 0) or 0):02d}",
+                    callback_data="prof:edit:time",
+                )
+            ],
+            [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
+        ]
+    )

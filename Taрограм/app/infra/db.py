@@ -14,12 +14,23 @@ class Base(DeclarativeBase):
     pass
 
 
+# Lightweight additive migrations for existing Postgres volumes (no Alembic yet).
+_USER_COLUMN_MIGRATIONS = (
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date DATE",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS timezone VARCHAR DEFAULT 'Europe/Moscow'",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_hour INTEGER DEFAULT 8",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS notify_minute INTEGER DEFAULT 0",
+)
+
+
 async def init_db() -> None:
     # Import models so metadata is populated before create_all.
     from app.domain import models as _models  # noqa: F401
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        for stmt in _USER_COLUMN_MIGRATIONS:
+            await conn.execute(text(stmt))
 
 
 async def ping_db() -> None:
