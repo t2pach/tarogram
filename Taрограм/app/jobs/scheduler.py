@@ -3,10 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 import pytz
 from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select
@@ -71,32 +73,48 @@ def _scopes_due(local_now: datetime, user: User) -> list[str]:
     return due
 
 
-async def tick_notifications() -> None:
-    """Run every minute: deliver horoscopes matching each user's local notify time."""
-    if not settings.bot_token:
+async def tick_notifications(
+    *,
+    now_utc: datetime | None = None,
+    bot: Any | None = None,
+    users: list[User] | None = None,
+) -> dict[str, int]:
+    """Deliver due horoscopes.
+
+    Injectable ``bot`` / ``users`` / ``now_utc`` keep the path unit-testable without Telegram.
+    """
+    stats = {"sent": 0, "skipped": 0, "blocked": 0, "errors": 0}
+    owns_bot = bot is None
+
+    if owns_bot and not settings.bot_token:
         logger.error("BOT_TOKEN missing; skip tick")
-        return
+        return stats
 
-    now_utc = datetime.now(timezone.utc)
-    async with SessionLocal() as session:
-        users = (await session.execute(select(User))).scalars().all()
+    now_utc = now_utc or datetime.now(timezone.utc)
+    if users is None:
+        async with SessionLocal() as session:
+            users = list((await session.execute(select(User))).scalars().all())
 
-    bot = Bot(
-        token=settings.bot_token,
-        default=DefaultBotProperties(parse_mode="HTML"),
-    )
-    sent = 0
+    if owns_bot:
+        bot = Bot(
+            token=settings.bot_token,
+            default=DefaultBotProperties(parse_mode="HTML"),
+        )
+
     try:
         for user in users:
             if not user or not user.zodiac_sign:
+                stats["skipped"] += 1
                 continue
             if not has_access(user):
+                stats["skipped"] += 1
                 continue
 
             local_now = now_utc.astimezone(_user_tz(user))
             for scope in _scopes_due(local_now, user):
                 date_key = date_key_for(scope, now_utc)
                 if await _already_sent(user.id, scope, date_key):
+                    stats["skipped"] += 1
                     continue
                 try:
                     data = await hs_get(user.zodiac_sign, scope, date_key)
@@ -105,18 +123,37 @@ async def tick_notifications() -> None:
                         f"♈ <b>{_sign_label(user.zodiac_sign)}</b> — {data['title']}\n{data['text']}",
                     )
                     await _mark_sent(user.id, scope, date_key)
-                    sent += 1
+                    stats["sent"] += 1
+                except TelegramForbiddenError:
+                    # User blocked the bot — do not mark as sent; retry if they unblock.
+                    stats["blocked"] += 1
+                    logger.warning(
+                        "Bot blocked by telegram_id=%s; skip %s",
+                        getattr(user, "telegram_id", None),
+                        scope,
+                    )
+                except TelegramRetryAfter as exc:
+                    stats["errors"] += 1
+                    logger.warning(
+                        "RetryAfter %ss for telegram_id=%s scope=%s",
+                        getattr(exc, "retry_after", "?"),
+                        getattr(user, "telegram_id", None),
+                        scope,
+                    )
                 except Exception:
+                    stats["errors"] += 1
                     logger.exception(
                         "Failed to send %s horoscope to telegram_id=%s",
                         scope,
                         getattr(user, "telegram_id", None),
                     )
     finally:
-        await bot.session.close()
+        if owns_bot and bot is not None:
+            await bot.session.close()
 
-    if sent:
-        logger.info("Notification tick sent=%s at %s", sent, now_utc.isoformat())
+    if stats["sent"] or stats["blocked"] or stats["errors"]:
+        logger.info("Notification tick %s at %s", stats, now_utc.isoformat())
+    return stats
 
 
 async def main() -> None:

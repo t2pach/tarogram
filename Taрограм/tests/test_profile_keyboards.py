@@ -18,6 +18,7 @@ def test_main_menu_has_core_sections():
     assert "♈ Мой гороскоп" in texts
     assert "👤 Профиль" in texts
     assert "🔮 Расклады Таро" in texts
+    assert "🔔 Уведомления" in texts
 
 
 def test_zodiac_inline_twelve_signs():
