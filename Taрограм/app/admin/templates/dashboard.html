@@ -12,6 +12,11 @@
     .muted{color:#555}
     .row-actions form{display:inline-block;margin:0 .25rem .25rem 0}
     header{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+    .thumbs{display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0}
+    .thumbs figure{margin:0;width:72px;text-align:center}
+    .thumbs img{width:72px;height:auto;border:1px solid #ddd;background:#f7f7f7}
+    .thumbs figcaption{font-size:11px;color:#555;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .banner-preview{max-width:420px;width:100%;border:1px solid #ddd}
   </style>
 </head>
 <body>
@@ -40,6 +45,36 @@
     <input type="file" name="file" accept=".json,.csv" required>
     <button type="submit">Загрузить совместимость (JSON/CSV)</button>
   </form>
+  <p class="muted">Локальные ассеты: карт {{ asset_inventory.tarot }}/78, знаков {{ asset_inventory.zodiac }}/12, баннер {{ asset_inventory.banner }}/1</p>
+  {% if banner_url %}
+  <p><img class="banner-preview" src="{{ banner_url }}" alt="Баннер /start"></p>
+  {% endif %}
+  {% if preview_zodiac %}
+  <h4>Знаки зодиака</h4>
+  <div class="thumbs">
+    {% for z in preview_zodiac %}
+    <figure>
+      <img src="{{ z.url }}" alt="{{ z.code }}">
+      <figcaption>{{ z.code }}</figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if preview_cards %}
+  <h4>Превью карт (первые {{ preview_cards|length }})</h4>
+  <div class="thumbs">
+    {% for card in preview_cards %}
+    <figure>
+      {% if card.url %}
+      <img src="{{ card.url }}" alt="{{ card.name }}">
+      {% else %}
+      <img alt="нет файла" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+      {% endif %}
+      <figcaption>#{{ card.id }} {{ card.name }}</figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% endif %}
 </div>
 
 <div class="sec">
