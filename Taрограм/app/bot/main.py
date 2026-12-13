@@ -16,6 +16,8 @@ from app.bot.keyboards import (
     MAIN_KB,
     ZODIAC_RU,
     horoscope_inline,
+    notifications_inline,
+    notifications_setup_inline,
     notify_time_inline,
     pay_inline,
     profile_inline,
@@ -56,6 +58,7 @@ BIRTH_RE = re.compile(r"^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$")
 MENU_TEXTS = {
     "♈ Мой гороскоп",
     "🔮 Расклады Таро",
+    "🔔 Уведомления",
     "💞 Совместимость",
     "💬 Помощь",
     "👤 Профиль",
@@ -75,12 +78,34 @@ def _sign_label(code: str | None) -> str:
     return ZODIAC_RU.get(code, code.title())
 
 
+def _notify_hour_minute(user: User) -> tuple[int, int]:
+    hour = int(user.notify_hour if user.notify_hour is not None else settings.default_notify_hour)
+    minute = int(user.notify_minute or 0)
+    return hour, minute
+
+
+def _format_notifications_text(user: User) -> str:
+    hour, minute = _notify_hour_minute(user)
+    tz = user.timezone or settings.timezone
+    any_on = user.notify_daily or user.notify_weekly or user.notify_monthly
+    status = "включены" if any_on else "выключены"
+    return (
+        f"<b>Уведомления</b> — сейчас <b>{status}</b>\n\n"
+        f"Бот сам пришлёт гороскоп в выбранное время:\n"
+        f"• дневной — {'✅ вкл' if user.notify_daily else '❌ выкл'}\n"
+        f"• недельный (понедельник) — {'✅ вкл' if user.notify_weekly else '❌ выкл'}\n"
+        f"• месячный (1-е число) — {'✅ вкл' if user.notify_monthly else '❌ выкл'}\n\n"
+        f"Время: <b>{hour:02d}:{minute:02d}</b>\n"
+        f"Часовой пояс: <b>{tz}</b>\n\n"
+        "Нажми «Включить все», выбери типы или время."
+    )
+
+
 def _format_profile_text(user: User) -> str:
     access = "да" if has_access(user) else "нет"
     until = user.subscription_end_at.date() if user.subscription_end_at else "—"
     birth = user.birth_date.strftime("%d.%m.%Y") if user.birth_date else "не указана"
-    hour = int(user.notify_hour if user.notify_hour is not None else settings.default_notify_hour)
-    minute = int(user.notify_minute or 0)
+    hour, minute = _notify_hour_minute(user)
     tz = user.timezone or settings.timezone
     return (
         f"<b>Профиль</b>\n"
@@ -100,6 +125,19 @@ def _format_profile_text(user: User) -> str:
 
 async def _format_profile(user: User) -> tuple[str, object]:
     return _format_profile_text(user), profile_inline(user)
+
+
+async def _format_notifications(user: User) -> tuple[str, object]:
+    return _format_notifications_text(user), notifications_inline(user)
+
+
+async def _show_notifications(target: Message | CallbackQuery, user: User) -> None:
+    text, markup = await _format_notifications(user)
+    if isinstance(target, CallbackQuery):
+        await target.message.edit_text(text, reply_markup=markup)
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=markup)
 
 
 class AwaitingNameFilter(BaseFilter):
@@ -173,12 +211,31 @@ async def menu(m: Message):
     await m.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
 
 
+@dp.message(Command("notifications"))
+@dp.message(Command("notify"))
+async def notifications_cmd(m: Message):
+    user = await _get_user_by_tg(m.from_user.id)
+    if not user:
+        await m.answer("Сначала регистрация: /start")
+        return
+    await _show_notifications(m, user)
+
+
 @dp.message(Command("help"))
 async def help_cmd(m: Message):
     await m.answer(
         f"Вопросы по оплате: @{settings.support_username}\nВыберите: 💬 Помощь",
         reply_markup=MAIN_KB,
     )
+
+
+@dp.message(F.text == "🔔 Уведомления")
+async def notifications_menu(m: Message):
+    user = await _get_user_by_tg(m.from_user.id)
+    if not user:
+        await m.answer("Сначала регистрация: /start")
+        return
+    await _show_notifications(m, user)
 
 
 @dp.message(F.text == "♈ Мой гороскоп")
@@ -366,14 +423,24 @@ async def reg_sign(c: CallbackQuery):
             start_at, end_at = trial_dates()
             row.trial_start_at, row.trial_end_at = start_at, end_at
             await session.commit()
+            # Defaults: all notification types on; user confirms via setup CTA.
+            row.notify_daily = True
+            row.notify_weekly = True
+            row.notify_monthly = True
+            await session.commit()
             await c.message.edit_text(
                 f"Отлично! Твой знак: <b>{_sign_label(sign)}</b>.\n"
-                f"Активирован бесплатный пробный период на 5 дней (до {end_at.date()}).\n\n"
-                "Настрой часовой пояс и время рассылки в «👤 Профиль» — "
-                f"по умолчанию {settings.timezone}, "
-                f"{settings.default_notify_hour:02d}:00."
+                f"Активирован бесплатный пробный период на 5 дней (до {end_at.date()})."
             )
-            await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+            await c.message.answer(
+                "Хочешь, чтобы бот <b>сам присылал гороскоп</b> каждый день, "
+                "раз в неделю и раз в месяц?\n\n"
+                f"Сейчас: {settings.timezone}, "
+                f"{settings.default_notify_hour:02d}:00 — можно сразу включить "
+                "и выбрать время.",
+                reply_markup=notifications_setup_inline(),
+            )
+            await c.message.answer("Главное меню всегда здесь 👇", reply_markup=MAIN_KB)
             return
     await c.answer("Готово!")
 
@@ -436,6 +503,166 @@ async def prof_set_time(c: CallbackQuery):
     await c.answer("Сохранено")
 
 
+@dp.callback_query(F.data == "notif:open")
+@dp.callback_query(F.data == "hs:notify")
+async def notif_open(c: CallbackQuery):
+    user = await _get_user_by_tg(c.from_user.id)
+    if not user:
+        await c.answer("Сначала регистрация: /start", show_alert=True)
+        return
+    text, markup = await _format_notifications(user)
+    # From horoscope menu: new message; from profile/setup: edit if possible.
+    if c.data == "hs:notify":
+        await c.message.answer(text, reply_markup=markup)
+        await c.answer()
+    else:
+        await c.message.edit_text(text, reply_markup=markup)
+        await c.answer()
+
+
+@dp.callback_query(F.data == "notif:done")
+async def notif_done(c: CallbackQuery):
+    await c.answer()
+    await c.message.answer("Главное меню — выбирай раздел:", reply_markup=MAIN_KB)
+
+
+@dp.callback_query(F.data == "notif:on")
+async def notif_on(c: CallbackQuery):
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.notify_daily = True
+        user.notify_weekly = True
+        user.notify_monthly = True
+        if user.notify_hour is None:
+            user.notify_hour = settings.default_notify_hour
+        if not user.timezone:
+            user.timezone = settings.timezone
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_notifications(user)
+    await c.message.edit_text(
+        "Готово! Уведомления включены — бот будет писать сам.\n\n" + text,
+        reply_markup=markup,
+    )
+    await c.answer("Включено")
+
+
+@dp.callback_query(F.data == "notif:off")
+async def notif_off(c: CallbackQuery):
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.notify_daily = False
+        user.notify_weekly = False
+        user.notify_monthly = False
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_notifications(user)
+    await c.message.edit_text(
+        "Уведомления выключены. Включить снова можно в любой момент.\n\n" + text,
+        reply_markup=markup,
+    )
+    await c.answer("Выключено")
+
+
+@dp.callback_query(F.data.startswith("notif:toggle:"))
+async def notif_toggle(c: CallbackQuery):
+    which = c.data.split(":")[-1]
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        if which == "daily":
+            user.notify_daily = not user.notify_daily
+        elif which == "weekly":
+            user.notify_weekly = not user.notify_weekly
+        elif which == "monthly":
+            user.notify_monthly = not user.notify_monthly
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_notifications(user)
+    await c.answer("Сохранено")
+    await c.message.edit_text(text, reply_markup=markup)
+
+
+@dp.callback_query(F.data == "notif:edit:time")
+async def notif_edit_time(c: CallbackQuery):
+    await c.answer()
+    await c.message.edit_text(
+        "Во сколько присылать гороскоп (твоё локальное время)?",
+        reply_markup=notify_time_inline(
+            prefix="notif:time",
+            back_callback="notif:open",
+        ),
+    )
+
+
+@dp.callback_query(F.data == "notif:edit:tz")
+async def notif_edit_tz(c: CallbackQuery):
+    await c.answer()
+    await c.message.edit_text(
+        "Выбери часовой пояс — по нему приходит рассылка:",
+        reply_markup=timezone_inline(
+            prefix="notif:tz",
+            back_callback="notif:open",
+        ),
+    )
+
+
+@dp.callback_query(F.data.startswith("notif:time:"))
+async def notif_set_time(c: CallbackQuery):
+    hour = int(c.data.split(":")[-1])
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.notify_hour = hour
+        user.notify_minute = 0
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_notifications(user)
+    await c.message.edit_text("Время сохранено.\n\n" + text, reply_markup=markup)
+    await c.answer("Сохранено")
+
+
+@dp.callback_query(F.data.startswith("notif:tz:"))
+async def notif_set_tz(c: CallbackQuery):
+    tz = c.data[len("notif:tz:") :]
+    async with SessionLocal() as session:
+        user = (
+            await session.execute(select(User).where(User.telegram_id == c.from_user.id))
+        ).scalar_one_or_none()
+        if not user:
+            await c.answer("Сначала /start", show_alert=True)
+            return
+        user.timezone = tz
+        user.updated_at = utcnow()
+        await session.commit()
+        await session.refresh(user)
+        text, markup = await _format_notifications(user)
+    await c.message.edit_text("Часовой пояс сохранён.\n\n" + text, reply_markup=markup)
+    await c.answer("Сохранено")
+
+
 @dp.callback_query(F.data == "prof:edit:name")
 async def prof_edit_name(c: CallbackQuery):
     await set_awaiting(c.from_user.id, "name")
@@ -475,17 +702,6 @@ async def prof_edit_time(c: CallbackQuery):
         "Во сколько присылать гороскоп (локальное время)?",
         reply_markup=notify_time_inline(),
     )
-
-
-@dp.callback_query(F.data == "hs:notify")
-async def hs_notify(c: CallbackQuery):
-    user = await _get_user_by_tg(c.from_user.id)
-    if not user:
-        await c.answer("Сначала регистрация: /start", show_alert=True)
-        return
-    text, markup = await _format_profile(user)
-    await c.message.answer(text, reply_markup=markup)
-    await c.answer()
 
 
 @dp.callback_query(F.data.startswith("hs:"))

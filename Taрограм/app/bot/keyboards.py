@@ -5,8 +5,8 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardBu
 MAIN_KB = ReplyKeyboardMarkup(
     keyboard=[
         [KeyboardButton(text="♈ Мой гороскоп"), KeyboardButton(text="🔮 Расклады Таро")],
-        [KeyboardButton(text="💞 Совместимость"), KeyboardButton(text="👤 Профиль")],
-        [KeyboardButton(text="💬 Помощь")],
+        [KeyboardButton(text="🔔 Уведомления"), KeyboardButton(text="👤 Профиль")],
+        [KeyboardButton(text="💞 Совместимость"), KeyboardButton(text="💬 Помощь")],
     ],
     resize_keyboard=True,
 )
@@ -74,7 +74,7 @@ def horoscope_inline() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(text="🗓️ На месяц", callback_data="hs:monthly"),
-                InlineKeyboardButton(text="🔔 Рассылка", callback_data="hs:notify"),
+                InlineKeyboardButton(text="🔔 Уведомления", callback_data="hs:notify"),
             ],
             [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
         ]
@@ -109,29 +109,96 @@ def tarot_inline() -> InlineKeyboardMarkup:
     )
 
 
-def timezone_inline(prefix: str = "prof:tz") -> InlineKeyboardMarkup:
+def timezone_inline(
+    prefix: str = "prof:tz",
+    *,
+    back_callback: str = "prof:open",
+) -> InlineKeyboardMarkup:
     buttons = [
         [InlineKeyboardButton(text=label, callback_data=f"{prefix}:{tz}")]
         for tz, label in TIMEZONES
     ]
-    buttons.append([InlineKeyboardButton(text="« Назад в профиль", callback_data="prof:open")])
+    buttons.append([InlineKeyboardButton(text="« Назад", callback_data=back_callback)])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def notify_time_inline() -> InlineKeyboardMarkup:
+def notify_time_inline(
+    prefix: str = "prof:time",
+    *,
+    back_callback: str = "prof:open",
+) -> InlineKeyboardMarkup:
     buttons = []
     row = []
     for i, hour in enumerate(NOTIFY_HOURS, 1):
         row.append(
-            InlineKeyboardButton(text=f"{hour:02d}:00", callback_data=f"prof:time:{hour}")
+            InlineKeyboardButton(text=f"{hour:02d}:00", callback_data=f"{prefix}:{hour}")
         )
         if i % 4 == 0:
             buttons.append(row)
             row = []
     if row:
         buttons.append(row)
-    buttons.append([InlineKeyboardButton(text="« Назад в профиль", callback_data="prof:open")])
+    buttons.append([InlineKeyboardButton(text="« Назад", callback_data=back_callback)])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def notifications_setup_inline() -> InlineKeyboardMarkup:
+    """Shown right after registration."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Включить уведомления",
+                    callback_data="notif:on",
+                )
+            ],
+            [
+                InlineKeyboardButton(text="⏰ Время", callback_data="notif:edit:time"),
+                InlineKeyboardButton(text="🌍 Пояс", callback_data="notif:edit:tz"),
+            ],
+            [InlineKeyboardButton(text="Позже — в меню", callback_data="notif:done")],
+        ]
+    )
+
+
+def notifications_inline(user) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✅ Включить все",
+                    callback_data="notif:on",
+                ),
+                InlineKeyboardButton(
+                    text="🔕 Выключить все",
+                    callback_data="notif:off",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"🔔 День: {'вкл' if user.notify_daily else 'выкл'}",
+                    callback_data="notif:toggle:daily",
+                ),
+                InlineKeyboardButton(
+                    text=f"📆 Нед: {'вкл' if user.notify_weekly else 'выкл'}",
+                    callback_data="notif:toggle:weekly",
+                ),
+                InlineKeyboardButton(
+                    text=f"🗓️ Мес: {'вкл' if user.notify_monthly else 'выкл'}",
+                    callback_data="notif:toggle:monthly",
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    text=f"⏰ {int(user.notify_hour if user.notify_hour is not None else 8):02d}:"
+                    f"{int(getattr(user, 'notify_minute', 0) or 0):02d}",
+                    callback_data="notif:edit:time",
+                ),
+                InlineKeyboardButton(text="🌍 Пояс", callback_data="notif:edit:tz"),
+            ],
+            [InlineKeyboardButton(text="« В меню", callback_data="nav:menu")],
+        ]
+    )
 
 
 def profile_inline(user) -> InlineKeyboardMarkup:
@@ -150,6 +217,9 @@ def profile_inline(user) -> InlineKeyboardMarkup:
                     text=f"🗓️ Мес: {'вкл' if user.notify_monthly else 'выкл'}",
                     callback_data="toggle:monthly",
                 ),
+            ],
+            [
+                InlineKeyboardButton(text="🔔 Уведомления…", callback_data="notif:open"),
             ],
             [
                 InlineKeyboardButton(text="✏️ Имя", callback_data="prof:edit:name"),
